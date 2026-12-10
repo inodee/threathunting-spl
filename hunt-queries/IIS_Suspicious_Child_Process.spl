@@ -1,0 +1,30 @@
+index=<YOUR_WINDOWS_EVENTLOGS_INDEX> EventCode=4688 ParentProcessName=*w3wp.exe TERM(w3wp)
+
+| where NOT match(CommandLine, "(?i)<YOUR_EXCEPTION_REGEX>")
+| stats count by CommandLine, host
+
+| eval len=len(CommandLine)
+| where len<150  ``` Set this on your own risk! ```
+
+| eventstats dc(host) AS host_count by CommandLine
+| where host_count<10 ``` Set this on your own risk! ```
+
+``` Flag the ones containing potential post-exploitation ```
+| eval post_exploit=if(match(CommandLine, "(?i)net1*\s+(view|config|group|user|localgroup|accounts|share)|whoami|hostname|systeminfo|netstat|sc(?:\.exe)?\s+query|nltest|dsquery|dsget|quser|qwinsta|wmic\s+(os|computersystem|useraccount|group|sysaccount|nicconfig|netuser|netuse|startup|service)|cmdkey"), 5, 0)
+
+``` Flag the ones containing notable commands or traces ```
+| eval notable_trace=if(match(CommandLine, "(?i)mshta|https*://|curl|certutil|bitsadmin|telnet|powershell|pwsh|(c|w)script|rundll32|comspec"), 3, 0)
+
+``` Flag cmd one-shot instances (lower score) ```
+| eval cmd_sub=if(match(CommandLine, "(?i)\bcmd.*\s+/c\s+"), 1, 0)
+
+| where post_exploit+notable_trace+cmd_sub>0
+
+``` Cluster commands ```
+| cluster field=CommandLine t=0.3 labelonly=1
+
+| stats sum(post_exploit) AS post_exploit_score, sum(notable_trace) AS notable_trace_score, sum(cmd_sub) AS cmd_sub_score, values(CommandLine) AS CommandLine, dc(CommandLine) AS cmd_count, dc(cluster_label) AS cluster_count
+  BY host
+| eval overall_score=post_exploit_score+notable_trace_score+cmd_sub_score
+| sort 0 -num(overall_score), -num(cluster_count), +num(cmd_count)
+| table host overall_score *_score cluster_count cmd_count CommandLine
